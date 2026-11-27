@@ -1,5 +1,6 @@
 # Multivariate Time Series Cluster Analysis of Nutrition Data
-This repository can be used to reproduce the paper results. It comprises of R code (in RMarkdown files).
+This repository can be used to reproduce the paper (https://doi.org/10.1017/s136898002500059x) results. It comprises of R code (in RMarkdown files).
+See [NOTES.md](NOTES.md) for updates and fixes, such as typos, made since publication.
 
 ## Manual Installation
 - Download the repository ZIP, or in your Terminal type `git clone https://github.com/nutrition-data/mts-clustering-analysis-gdd.git`. 
@@ -37,6 +38,11 @@ then run the image:
 docker run -e PASSWORD=password -p 8787:8787 main_project
 ```
 You can now connect to your RStudio Server via your browser [localhost:8787](http://localhost:8787/).
+
+### Reproducing the paper
+Knit [results.Rmd](results.Rmd) with its default options to reproduce the paper's results. The paper's figures are saved to `results/figures/` (Figure1.png … Figure4B.png). Options at the top of the file:
+- `DTW_SEEDS <- 1:1000` runs DTWclust once per seed and reports the median per variable (the 1000-seed comparison). Set `N_CORES` to run the seeds in parallel.
+- `options(mtsclust.pam_on_profiles = FALSE)` runs the alternative MTSclust, where PAM uses the summed dissimilarity matrix directly instead of clustering each country's dissimilarity profile.
 
 ### System Specification
 CPU Intel i7-9750H (2.6GHz), RAM 16GB

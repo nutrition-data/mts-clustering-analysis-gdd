@@ -1,5 +1,9 @@
 library(TSclust)
-customcluster <- function(data, k, dist_metric="EUCL", cluster_algo="PAM") {
+# pam_on_profiles = TRUE (published): PAM clusters the rows of the summed dissimilarity matrix
+# (each item's dissimilarity profile) using Euclidean distance between rows.
+# FALSE (alternative): PAM uses the summed dissimilarity matrix directly as distances.
+customcluster <- function(data, k, dist_metric="EUCL", cluster_algo="PAM",
+                          pam_on_profiles=getOption("mtsclust.pam_on_profiles", TRUE)) {
   x_diss = NA
   x_diss_2 = NA
   actual_incomes = 0
@@ -46,7 +50,7 @@ customcluster <- function(data, k, dist_metric="EUCL", cluster_algo="PAM") {
 
   if (cluster_algo == "PAM") {
     # apply PAM clustering
-    pam.res <- pam(tot, k)
+    pam.res <- pam(tot, k, diss = !pam_on_profiles)
     result <- pam.res$clustering
   } else if (cluster_algo == "HCLUST") {
     # apply hierarchical clustering

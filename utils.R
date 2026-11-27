@@ -88,7 +88,7 @@ get_results <- function(cluster_res, truth) {
   ri <- rand.index(as.numeric(cluster_res), as.numeric(truth))
   res_list <- append(res_list, list(ri=ri))
 
-  ari <- adj.rand.index(as.numeric(cluster_res), as.numeric(truth))
+  ari <- mclust::adjustedRandIndex(cluster_res, truth)  # fossil::adj.rand.index returns |ARI|
   res_list <- append(res_list, list(ari=ari))
 
   return(res_list)

@@ -16,8 +16,15 @@ library(flextable)
 library(dplyr)
 library(officer)
 DIR <- "./results/"
+FIG_DIR <- paste0(DIR, "figures/")  # the paper's figures are saved here
+dir.create(FIG_DIR, showWarnings = FALSE)
 source("utils.R", local = knitr::knit_global())
 source("./customcluster/R/hello.R", local = knitr::knit_global())
+
+## Options. The defaults reproduce the published results.
+DTW_SEEDS <- 390  # 1:1000 runs DTWclust once per seed and reports the median per variable
+N_CORES <- 1      # >1 spreads the DTWclust seed runs over this many processes
+options(mtsclust.pam_on_profiles = TRUE)  # FALSE: alternative MTSclust, PAM directly on the dissimilarity matrix
 ```
 
 ```{r}
@@ -96,6 +103,30 @@ add_row <- function(df, algo, metric, dataset, variable, incomes, time.taken, st
   )
   return(df)
 }
+
+# DTWclust once per seed; returns one row of metrics (and run time in seconds) per seed
+dtw_seed_runs <- function(data, k, seeds) {
+  one_seed <- function(s) {
+    start.time <- Sys.time()
+    result <- clusterdtw(data, k=k, seed=s)
+    time <- as.numeric(difftime(Sys.time(), start.time, units = "secs"))
+    stats <- get_results(result$result, result$income)
+    c(acc = stats$cfm$overall[["Accuracy"]], sens = unname(stats$cfm$byClass["Sensitivity"]),
+      spec = unname(stats$cfm$byClass["Specificity"]), ri = stats$ri, ari = stats$ari, time = time)
+  }
+  if (N_CORES > 1) {
+    # separate R processes: forked workers (mclapply) can hang inside dtwclust
+    cl <- parallel::makeCluster(N_CORES)
+    on.exit(parallel::stopCluster(cl))
+    parallel::clusterCall(cl, setwd, getwd())
+    parallel::clusterEvalQ(cl, { suppressMessages(source("utils.R")); RcppParallel::setThreadOptions(numThreads = 1) })
+    environment(one_seed) <- list2env(list(data = data, k = k), parent = globalenv())  # send workers only what they need
+    runs <- parallel::parLapply(cl, seeds, one_seed)
+  } else {
+    runs <- lapply(seeds, one_seed)
+  }
+  do.call(rbind, runs)
+}
 ```
 
 # Run all results
@@ -127,12 +158,19 @@ run_config <- function(config) {
       
       algo = "DTWCLUST"
       metric = "N/A"
-      start.time <- Sys.time()
-      result <- clusterdtw(data, k=k)
-      end.time <- Sys.time()
-      time.taken <- end.time - start.time
-  
-      stats <- get_results(result$result, result$income)
+      if (length(DTW_SEEDS) == 1) {
+        start.time <- Sys.time()
+        result <- clusterdtw(data, k=k, seed=DTW_SEEDS)
+        end.time <- Sys.time()
+        time.taken <- end.time - start.time
+        stats <- get_results(result$result, result$income)
+      } else {
+        runs <- dtw_seed_runs(data, k, DTW_SEEDS)  # one row per seed
+        time.taken <- median(runs[, "time"])
+        stats <- list(cfm = list(overall = c(Accuracy = median(runs[, "acc"])),
+                                 byClass = c(Sensitivity = median(runs[, "sens"]), Specificity = median(runs[, "spec"]))),
+                      ri = median(runs[, "ri"]), ari = median(runs[, "ari"]))
+      }
       df <- add_row(df, algo, metric, dataset, variable, toString(config$Incomes), time.taken, stats)
   
       custom_metrics <- c("CDM", "CORT", "DTWARP", "EUCL", "NCD")
@@ -158,12 +196,10 @@ run_config <- function(config) {
 }
 
 
-df_tot <- NA
+df_tot <- NULL
 for (config in configs) {
   x <- run_config(config)
-  if (!is.na(df_tot)) {
-    df_tot <- rbind(df_tot, x)
-  }
+  df_tot <- rbind(df_tot, x)
 }
 ```
 
@@ -463,6 +499,7 @@ ggsave(
   paste(DIR, "tuning.png", sep=""),
   plot = p,
 )
+ggsave(paste0(FIG_DIR, "Figure1.png"), plot = p, width = 770/96, height = 475/96, dpi = 600)
 ```
 
 Print median values for each
@@ -566,7 +603,7 @@ plot_lines <- function(df, colour_col='cluster', ylim=1200, black=FALSE, yaxis, 
   
   p <- ggplot(data=df, aes(x=year, y=median, group=iso3, colour=clusters)) +
   geom_line(alpha=0.2) +
-  ylim(0,ylim) +
+  ylim(0, max(ylim, max(df$median, na.rm = TRUE))) +  # extend the axis rather than drop values above ylim
   theme_bw() +
   guides(color = guide_legend(override.aes = list(size = 4, alpha=1))) +
   labs(color=key_title) +
@@ -584,7 +621,7 @@ plot_lines <- function(df, colour_col='cluster', ylim=1200, black=FALSE, yaxis, 
 ```
 
 ```{r}
-plot_lines(data2)
+# plot_lines(data2)  # data2 is not created until the plotting function below
 ```
 
 
@@ -631,6 +668,33 @@ do_all_plots <- function(result, data, varnums=c(15), income=FALSE) {
 # do_all_plots(result, data, varnums=c(15, 100))
 ```
 
+Save the paper's figures to results/figures (published size and style, 600 dpi)
+```{r}
+save_lines <- function(result, data, varnum, name) {
+  data2 <- data[data$varnum == varnum, ]
+  data2$cluster <- result$result[match(data2$iso3, result$iso3)]
+  if (varnum == 100) {
+    p <- plot_lines(data2, ylim = 0.10655375, yaxis = "Nutritional deficiency\n(DALYs)")
+  } else {
+    p <- suppressMessages(plot_lines(data2, yaxis = "Median sugar-sweetened\nbeverage intake (g/day)") +
+      scale_y_continuous(limits = c(0, max(1200, data2$median)), breaks = seq(0, 2000, 250)))
+  }
+  ggsave(paste0(FIG_DIR, name, ".png"), p, width = 696/96, height = 348/96, dpi = 600)
+}
+
+save_map <- function(result, name) {
+  png(paste0(FIG_DIR, name, ".png"), width = 1280/96, height = 522/96, units = "in", res = 600)
+  par(mai = c(0, 0, 0, 0))
+  cols <- c("red", "green", "blue", "purple")
+  if (6 %in% result$result) cols <- c(cols, "yellow", "orange")
+  m <- joinCountryData2Map(result, joinCode = "ISO3", nameJoinColumn = "iso3", verbose = FALSE)
+  p <- mapCountryData(m, nameColumnToPlot = "result", catMethod = "categorical", missingCountryCol = gray(.8),
+                      colourPalette = cols, mapTitle = "", addLegend = FALSE, ylim = c(-58, 85))
+  do.call(addMapLegendBoxes, c(p, x = "bottomleft", title = "Cluster ID", cex = 1.5, pt.cex = 2.3, inset = 0.03))
+  invisible(dev.off())
+}
+```
+
 ```{r}
 params_opt <- grid[5,]
 params_opt
@@ -665,7 +729,7 @@ result
 ```
 
 ```{r}
-do_all_plots(result, data, varnums = ums=c(15,100))
+do_all_plots(result, data, varnums=c(15,100))
 ```
 # Applied 2 var, custom, cort
 ```{r}
@@ -674,6 +738,9 @@ data <- select_data("all_999", c(1,2,3,6), c(100, 15))
 result <- customcluster(data, k=4, cluster_algo="PAM", dist_metric="CORT")
 result <- tibble::rownames_to_column(result, "iso3")
 result
+save_map(result, "Figure2")
+save_lines(result, data, 15, "Figure3A")
+save_lines(result, data, 100, "Figure3B")
 ```
 
 ```{r, fig.width=6, fig.height=3}
@@ -686,6 +753,7 @@ data <- select_data("female_0", c(1,2,3,6), c(100, 15))
 
 result <- customcluster(data, k=4, cluster_algo="PAM", dist_metric="CORT")
 result <- tibble::rownames_to_column(result, "iso3")
+save_lines(result, data, 15, "Figure3C")
 ```
 
 ```{r, fig.width=6, fig.height=3}
@@ -712,6 +780,7 @@ result$result[result$result==6] = 1
 result$result[result$result==7] = 2
 
 result
+save_lines(result, data, 15, "Figure3D")
 ```
 
 ```{r, fig.width=6, fig.height=3}
@@ -725,6 +794,7 @@ data <- select_data("age_12.5", c(1,2,3,6), c(100, 15))
 
 result <- customcluster(data, k=4, cluster_algo="PAM", dist_metric="CORT")
 result <- tibble::rownames_to_column(result, "iso3")
+save_lines(result, data, 15, "Figure3E")
 # result$result[result$result==2] = 5
 # result$result[result$result==3] = 6
 # result$result[result$result==1] = 7
@@ -739,10 +809,11 @@ do_all_plots(result, data, varnums=c(15,100))
 
 ## Age 82.5
 ```{r, fig.width=6, fig.height=3}
-data <- select_data("age_12.5", c(1,2,3,6), c(100, 15))
+data <- select_data("age_82.5", c(1,2,3,6), c(100, 15))
 
 result <- customcluster(data, k=4, cluster_algo="PAM", dist_metric="CORT")
 result <- tibble::rownames_to_column(result, "iso3")
+save_lines(result, data, 15, "Figure3F")
 do_all_plots(result, data, varnums=c(15,100))
 ```
 
@@ -779,6 +850,7 @@ do_all_plots(result, data, varnums=c(15,100))
 ## Urban 0
 ```{r, fig.width=6, fig.height=3}
 data <- select_data("urban_0", c(1,2,3,6), c(100, 15))
+data <- data[!data$iso3 %in% c("KWT", "SGP"), ]  # GDD has no rural estimates for Kuwait and Singapore
 
 result <- customcluster(data, k=4, cluster_algo="PAM", dist_metric="CORT")
 result <- tibble::rownames_to_column(result, "iso3")
@@ -816,6 +888,7 @@ result <- customcluster(data, k=4, cluster_algo="PAM")
 
 result <- tibble::rownames_to_column(result, "iso3")
 result
+save_map(result, "Figure4A")
 ```
 
 ```{r}
@@ -837,6 +910,7 @@ result <- customcluster(data, k=6, cluster_algo="PAM")
 
 result <- tibble::rownames_to_column(result, "iso3")
 result
+save_map(result, "Figure4B")
 ```
 
 ```{r}
